@@ -75,6 +75,9 @@ The config file is located at `~/.config/usm/usm.conf`:
     screen-off (recommended; some monitors drop HPD during DPMS).
   * `"disable"`: Stop `swayidle` completely while HDMI is connected.
   * `"enable"`: Allow normal Stage 2 screen-off even while HDMI is connected.
+  * `"sysfs-off"`: Opt-in HDMI idle sleep via DRM sysfs `off`/`detect`
+    (bypasses RPi `libliftoff0` `0x333c` wake deadlock without touching
+    `DSI-2` in `single` mode; requires optional udev rule from `install.sh`).
 * `USM_IDLE_SCREENSAVER_TIMEOUT` / `USM_IDLE_SCREENSAVER_CMD`: Optional
   Stage 1 screensaver timeout (seconds, `"0"` disables) and command.
 * `USM_IDLE_SCREENSAVER_STOP_CMD`: Optional command to stop Stage 1
@@ -237,6 +240,9 @@ USM 提供完整的手動控制與測試指令。在終端機輸入 `usm` 即可
     （建議預設，避免部分螢幕進入 DPMS 後斷 HPD）。
   * `"disable"`：連接 HDMI 期間完全停用 `swayidle`。
   * `"enable"`：連接 HDMI 期間照常執行階段 2 關螢幕。
+  * `"sysfs-off"`：選用模式，透過 DRM sysfs `off`/`detect` 休眠 HDMI（繞過
+    RPi `libliftoff0` `0x333c` 喚醒死鎖且 `single` 模式不觸碰 `DSI-2`；需安裝
+    `install.sh` 選用 udev 規則）。
 * `USM_IDLE_SCREENSAVER_TIMEOUT` / `USM_IDLE_SCREENSAVER_CMD`：選用階段 1
   螢幕保護程式逾時（秒，`"0"` 為停用）與自訂指令。
 * `USM_IDLE_SCREENSAVER_STOP_CMD`：選用指令，於階段 2 熄屏前先結束階段 1

@@ -21,6 +21,7 @@ readonly LABWC_DIR="$HOME/.config/labwc"
 readonly LABWC_AUTO="$LABWC_DIR/autostart"
 readonly SWAYIDLE_MARK_START="# === USM Swayidle Config Start ==="
 readonly SWAYIDLE_MARK_END="# === USM Swayidle Config End ==="
+readonly HDMI_UDEV_RULE="/etc/udev/rules.d/99-usm-hdmi-status.rules"
 USM_SWAYIDLE_MANAGED="false"
 
 # ==============================================================================
@@ -65,6 +66,47 @@ install_mako() {
     else
       log "Warning: Notifications will not work without mako."
     fi
+  fi
+}
+
+# ==============================================================================
+# install_hdmi_sysfs_udev_rule
+#
+# Optionally installs a narrow udev rule granting the 'video' group write
+# access strictly to card*-HDMI-A-1/status (for USM_HDMI_IDLE_MODE="sysfs-off").
+# Never grants access to DSI-2.
+# ==============================================================================
+install_hdmi_sysfs_udev_rule() {
+  if [[ -f "$HDMI_UDEV_RULE" ]]; then
+    log "HDMI sysfs udev rule already present at $HDMI_UDEV_RULE."
+    return 0
+  fi
+  printf "\nOptional: Enable udev rule for USM_HDMI_IDLE_MODE=\"sysfs-off\"\n"
+  printf "  (Grants 'video' group write access to card*-HDMI-A-1/status\n"
+  printf "   only, bypassing RPi libliftoff0 HDMI sleep deadlock.)\n"
+  local udev_resp=""
+  read -r -p "Install HDMI sysfs udev rule? (requires sudo) [y/N] " \
+    udev_resp || udev_resp=""
+  if [[ ! "$udev_resp" =~ ^[Yy]$ ]]; then
+    log "Skipped HDMI sysfs udev rule installation."
+    return 0
+  fi
+  local udev_line
+  udev_line='ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card*-HDMI-A-1", '
+  udev_line+='RUN+="/usr/bin/chgrp video /sys$devpath/status", '
+  udev_line+='RUN+="/usr/bin/chmod 0664 /sys$devpath/status"'
+  if ! printf "%s\n" "$udev_line" | sudo tee "$HDMI_UDEV_RULE" >/dev/null || \
+     ! sudo udevadm control --reload-rules; then
+    log "Warning: Failed to install $HDMI_UDEV_RULE; continuing install."
+    return 0
+  fi
+  sudo udevadm trigger --subsystem-match=drm \
+    --sysname-match="card*-HDMI-A-1" --action=change || true
+  log "Installed and activated $HDMI_UDEV_RULE."
+  local cur_user="${USER:-$(id -un)}"
+  if ! id -nG | grep -qw "video"; then
+    log "Warning: User '$cur_user' is not in 'video' group."
+    log "Run: sudo usermod -aG video $cur_user (then re-login)."
   fi
 }
 
@@ -368,6 +410,12 @@ if [[ -f "\$HOME/.config/labwc/autostart" ]]; then
 fi
 rm -f "\$HOME/.local/bin/$FILE_CLI"
 rm -f "\$HOME/.local/bin/$FILE_UNINST"
+if [[ -f "$HDMI_UDEV_RULE" ]]; then
+  printf "%s Removing HDMI sysfs udev rule ($HDMI_UDEV_RULE)...\n" \
+    "\$LOG_PREFIX"
+  sudo rm -f "$HDMI_UDEV_RULE" || true
+  sudo udevadm control --reload-rules || true
+fi
 
 printf "%s USM successfully removed.\n" "\$LOG_PREFIX"
 EOF
@@ -397,6 +445,7 @@ main() {
   systemctl --user stop "$FILE_SVC" 2>/dev/null || true
 
   install_mako
+  install_hdmi_sysfs_udev_rule
   configure_mako_and_labwc
   install_usm_files
   inject_bash_alias

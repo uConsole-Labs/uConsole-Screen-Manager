@@ -164,10 +164,14 @@ restarts. Conversely, the `panel-cwu50` kernel driver automatically toggles
 `bl_power` (`4` OFF / `0` ON) on `wlr-randr --output DSI-2 --off/--on` while
 preserving user brightness, keeping UPM battery powersave active.
 
-1. **Zero Out-of-Band DRM/fb0 Writes**: USM controls displays solely via
-   `wlr-randr` and targeted `wlopm` (external only) and never forces
-   `DSI-2/status`, `fb0/blank`, or `HDMI-A-1/status=off` (preserving HPD).
-   Manual panel recovery remains available via `usm screen-reset`.
+1. **Zero Out-of-Band DRM/fb0 Writes (Bounded HDMI `sysfs-off` Exception)**:
+   USM controls displays solely via `wlr-randr` and targeted `wlopm` (external
+   only) and never writes `DSI-2/status` or `fb0/blank`. The only opt-in sysfs
+   exception is `USM_HDMI_IDLE_MODE="sysfs-off"`, which writes `off` to
+   `card*-HDMI-A-1/status` while `Enabled: yes` (letting `wlroots` cleanly
+   deallocate the CRTC and bypass RPi `libliftoff0` `0x333c`) and restores
+   `detect` on every wake/exit/resume path. Manual panel recovery remains
+   available via `usm screen-reset`.
 2. **Runtime `kanshi` Isolation**: Raspberry Pi OS Trixie starts
    `/usr/bin/kanshi` from `/etc/xdg/labwc/autostart`, which races with USM on
    hotplug and mode switches. `cmd_monitor()` synchronously stops the current
@@ -250,6 +254,11 @@ Swayidle logic adheres to the Single Responsibility Principle (SRP):
       disconnect/exit (`manage_swayidle`, `cmd_start_swayidle`,
       `cleanup_on_exit`).
     - `"enable"`: keeps normal Stage 2 screen-off even when HDMI is connected.
+    - `"sysfs-off"`: opt-in HDMI sleep via `card*-HDMI-A-1/status` (`off`
+      while `Enabled: yes`, persisting `ext-sysfs`/`dual-sysfs` in
+      `idle_off.lock`; never touches `DSI-2` in `single` mode; restores
+      `detect` on `idle-on`, `screen-on`/`off`, `resume`, `manage_swayidle`,
+      startup, and `cleanup_on_exit`).
     On `cmd_monitor` startup (`usm restart`), `_sync_usm_swayidle_on_startup`
     restarts USM-managed `swayidle` once so edited `usm.conf` idle settings
     always apply. `manage_swayidle` restarts USM-managed swayidle on HDMI
@@ -335,6 +344,13 @@ wildcard guardrail, `DSI-2` DRM/fb0 poison detector, `panel-cwu50` driver
     *   C3–C4: `usm_validate_config` fail-closed matrix (incl. octal `"08"`
         guard), diagnostic command exemption, and `SIGHUP` subshell guard.
     *   C5–C6: Warn-only risk matrix and legacy config backward compatibility.
+*   **`test_issue02_labwc_crash_repro.sh` (T1–T7)**:
+    *   T1–T4, T7: Verifies `labwc` zero-output crash prevention, removal of
+        destructive `DSI-2 --off` fallback, `_usm_wait_output_state` +
+        `was_ext_on` guard, and `exec_wlr_randr` fail-fast on disconnect.
+    *   T5–T6: Verifies `USM_HDMI_IDLE_MODE="sysfs-off"` (`ext-sysfs` sleep,
+        normal wake, unplug-during-sleep recovery, and `cmd_screen_on`
+        stale `ext-sysfs` `detect` restore).
 
 ### Manual On-Device Test Suite (`tests/manual/`)
 
@@ -541,9 +557,13 @@ Raspberry Pi OS 的 `vc4-hdmi` 驅動存在一個已知的硬體缺陷：當 Pip
 `panel-cwu50` 驅動在 `wlr-randr --output DSI-2 --off/--on` 時本身即會自動
 切換 `bl_power`（`4` 關 / `0` 開）並保留使用者亮度，UPM 電池省電完全生效。
 
-1. **零帶外 DRM/fb0 寫入**：USM 僅透過 `wlr-randr` 與具名 `wlopm`（限外接）
-   控制輸出，絕不寫入 `DSI-2/status`、`fb0/blank` 或 `HDMI-A-1/status=off`
-   （永久保留 HPD）；手動救援仍由 `usm screen-reset` 提供。
+1. **零帶外 DRM/fb0 寫入（具邊界的 HDMI `sysfs-off` 例外）**：USM 預設僅
+   透過 `wlr-randr` 與具名 `wlopm`（限外接）控制輸出，絕不寫入
+   `DSI-2/status` 或 `fb0/blank`。唯一選用例外為
+   `USM_HDMI_IDLE_MODE="sysfs-off"`，於 `HDMI-A-1` 為 `Enabled: yes` 時寫入
+   `card*-HDMI-A-1/status=off`（讓 `wlroots` 正常釋放 CRTC 並繞過 RPi
+   `libliftoff0` `0x333c`），並於所有喚醒/退出/恢復路徑強制還原 `detect`；
+   手動救援仍由 `usm screen-reset` 提供。
 2. **執行期自動停用 `kanshi`**：Raspberry Pi OS Trixie 會透過
    `/etc/xdg/labwc/autostart` 預設啟動 `/usr/bin/kanshi` 與 USM 搶奪設定。
    `cmd_monitor()` 於 `wait_for_compositor` 後、首次套用顯示設定前同步停用
@@ -611,6 +631,11 @@ Swayidle 邏輯嚴格遵循單一責任原則（SRP）：
     - `"disable"`：連接 HDMI 期間停用整個 `swayidle`，拔除或服務退出時恢復
       （`manage_swayidle`、`cmd_start_swayidle`、`cleanup_on_exit`）。
     - `"enable"`：連接 HDMI 期間維持正常階段 2 熄屏。
+    - `"sysfs-off"`：選用 HDMI 休眠模式，於 `Enabled: yes` 時寫入
+      `card*-HDMI-A-1/status=off` 並於 `idle_off.lock` 記錄 `ext-sysfs` /
+      `dual-sysfs`（`single` 模式不觸碰 `DSI-2`），且於 `idle-on`、
+      `screen-on`/`off`、`resume`、`manage_swayidle`、啟動與
+      `cleanup_on_exit` 強制還原 `detect`。
     `cmd_monitor` 啟動（`usm restart`）時，`_sync_usm_swayidle_on_startup`
     會先同步重啟一次 USM 管理的 `swayidle`，確保任何 `usm.conf` 閒置修改皆
     立即生效。HDMI 狀態改變時，`manage_swayidle` 經
@@ -688,6 +713,12 @@ USM 於 `tests/` 提供零外部相依的純 Bash 沙盒測試套件（所有檔
     *   C3–C4：`usm_validate_config` Fail-closed 矩陣（含 `"08"` 八進位
         防護）、診斷指令豁免與 `SIGHUP` subshell 防崩潰保護。
     *   C5–C6：Warn-only 風險提示矩陣與舊版設定鍵向後相容。
+*   **`test_issue02_labwc_crash_repro.sh`（T1–T7）**：
+    *   T1–T4、T7：驗證 `labwc` 零輸出崩潰防護、移除破壞性 `DSI-2 --off`
+        fallback、`_usm_wait_output_state` + `was_ext_on` 防誤判與
+        `exec_wlr_randr` 斷線立即中止。
+    *   T5–T6：驗證 `USM_HDMI_IDLE_MODE="sysfs-off"`（`ext-sysfs` 休眠、
+        正常喚醒、休眠期拔線救回與 `cmd_screen_on` 過期鎖 `detect` 還原）。
 
 ### 實機人工測試套件（`tests/manual/`）
 

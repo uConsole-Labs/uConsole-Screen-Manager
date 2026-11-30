@@ -35,12 +35,15 @@ readonly CONF_MODE_SINGLE="single"
 readonly HDMI_IDLE_DISABLE="disable"
 readonly HDMI_IDLE_ENABLE="enable"
 readonly HDMI_IDLE_NO_SCREEN_OFF="no-screen-off"
+readonly HDMI_IDLE_SYSFS_OFF="sysfs-off"
 readonly FLAG_NO="no"
 readonly FLAG_SILENT="--silent"
 readonly FLAG_YES="yes"
 readonly PANEL_DRIVER_PATH="$SYSFS_ROOT/bus/mipi-dsi/drivers/panel-cwu50"
 readonly MODE_DUAL="dual"
+readonly MODE_DUAL_SYSFS="dual-sysfs"
 readonly MODE_EXT="ext"
+readonly MODE_EXT_SYSFS="ext-sysfs"
 readonly MODE_INT="int"
 readonly MODE_NONE="none"
 readonly SCREEN_ENABLED_NO="SCREEN_ENABLED_NO"
@@ -306,7 +309,8 @@ usm_validate_config() {
   esac
 
   case "$USM_HDMI_IDLE_MODE" in
-    "$HDMI_IDLE_NO_SCREEN_OFF"|"$HDMI_IDLE_DISABLE"|"$HDMI_IDLE_ENABLE") ;;
+    "$HDMI_IDLE_NO_SCREEN_OFF"|"$HDMI_IDLE_DISABLE"|\
+    "$HDMI_IDLE_ENABLE"|"$HDMI_IDLE_SYSFS_OFF") ;;
     *)
       _cfg_err \
         "Invalid USM_HDMI_IDLE_MODE '$USM_HDMI_IDLE_MODE'."
@@ -519,7 +523,68 @@ _is_ext_idle_off_active() {
   [[ -n "${USM_RUN_DIR:-}" && -f "$lock_file" ]] || return 1
   local state=""
   state=$(cat "$lock_file" 2>/dev/null || true)
-  [[ "$state" == "$MODE_EXT" || "$state" == "$MODE_DUAL" ]]
+  [[ "$state" == "$MODE_EXT" || "$state" == "$MODE_DUAL" || \
+     "$state" == "$MODE_EXT_SYSFS" || "$state" == "$MODE_DUAL_SYSFS" ]]
+}
+
+_is_sysfs_idle_off_state() {
+  [[ "${1:-}" == "$MODE_EXT_SYSFS" || "${1:-}" == "$MODE_DUAL_SYSFS" ]]
+}
+
+_get_hdmi_drm_status_path() {
+  local stat_dir
+  stat_dir=$(find "$DRM_PATH" -maxdepth 1 -name "card*-$SCREEN_OUT_EXT" \
+    2>/dev/null | head -n 1 || true)
+  if [[ -n "$stat_dir" && -f "$stat_dir/status" ]]; then
+    printf "%s/status\n" "$stat_dir"
+  fi
+}
+
+_usm_hdmi_sysfs_off() {
+  local status_path
+  status_path=$(_get_hdmi_drm_status_path)
+  if [[ -z "$status_path" || ! -w "$status_path" ]]; then
+    log "Error: $SCREEN_OUT_EXT DRM status unwritable (${status_path:-none})."
+    return 1
+  fi
+  if ! usm_is_screen_on "$SCREEN_OUT_EXT"; then
+    log "Warning: Refusing sysfs-off while $SCREEN_OUT_EXT is not enabled."
+    return 1
+  fi
+  if ! printf "off\n" > "$status_path" 2>/dev/null; then
+    log "Error: Failed to write 'off' to $status_path."
+    return 1
+  fi
+  local i=0
+  while (( i < 15 )); do
+    if ! usm_is_screen_detected "$SCREEN_OUT_EXT"; then
+      return 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  log "Warning: $SCREEN_OUT_EXT still detected after sysfs off; restoring."
+  printf "detect\n" > "$status_path" 2>/dev/null || true
+  return 1
+}
+
+_usm_hdmi_sysfs_detect_and_wait() {
+  local wait_polls="${1:-15}"
+  local status_path
+  status_path=$(_get_hdmi_drm_status_path)
+  if [[ -z "$status_path" || ! -w "$status_path" ]]; then
+    return 0
+  fi
+  printf "detect\n" > "$status_path" 2>/dev/null || true
+  local i=0
+  while (( i < wait_polls )); do
+    if is_ext_connected || usm_is_screen_detected "$SCREEN_OUT_EXT"; then
+      return 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  return 0
 }
 
 _clear_manual_off_and_restore_swayidle() {
@@ -552,6 +617,7 @@ _reconcile_external_wake() {
   fi
   local state=""
   state=$(cat "$lock_file" 2>/dev/null || true)
+  _is_sysfs_idle_off_state "$state" && return 0
   local woken=false
   if [[ "$state" == "$MODE_EXT" ]] && _is_hdmi_dpms_on; then
     woken=true
@@ -758,6 +824,24 @@ usm_is_screen_on() {
   else
     return 1
   fi
+}
+
+_usm_wait_output_state() {
+  local target="$1"
+  local expected="$2"
+  local max_polls="${3:-5}"
+  local interval="${4:-0.2}"
+  local i=0
+  while (( i < max_polls )); do
+    if [[ "$expected" == "$FLAG_YES" ]]; then
+      usm_is_screen_on "$target" && return 0
+    else
+      ! usm_is_screen_on "$target" && return 0
+    fi
+    i=$((i + 1))
+    (( i < max_polls )) && sleep "$interval"
+  done
+  return 1
 }
 
 # ==============================================================================
@@ -998,6 +1082,7 @@ exec_wlr_randr() {
   local int_enabled="$1"
   local ext_enabled="$2"
   local ext_mode="${3:-}"
+  local max_retries="${4:-$WLR_RETRY_MAX}"
 
   auto_update_wayland_display
 
@@ -1065,7 +1150,7 @@ exec_wlr_randr() {
   local attempt=1
   local rc=0
   local wlr_out=""
-  while (( attempt <= WLR_RETRY_MAX )); do
+  while (( attempt <= max_retries )); do
     # Pre-cleanup: Gracefully disable placeholder output (NOOP) if present
     # to prevent coordinate overlap conflicts.
     if [[ -n "$noop_output" ]]; then
@@ -1073,7 +1158,7 @@ exec_wlr_randr() {
       wlr-randr --output "$noop_output" --off >/dev/null 2>&1 || true
     fi
 
-    log "Final command (attempt $attempt/$WLR_RETRY_MAX): ${full_cmd[*]}"
+    log "Final command (attempt $attempt/$max_retries): ${full_cmd[*]}"
 
     rc=0
     wlr_out=""
@@ -1084,9 +1169,13 @@ exec_wlr_randr() {
       return 0
     fi
 
-    log "exec_wlr_randr failed (attempt $attempt/$WLR_RETRY_MAX, rc: $rc)."
+    log "exec_wlr_randr failed (attempt $attempt/$max_retries, rc: $rc)."
     [[ -n "$wlr_out" ]] && log "exec_wlr_randr output: $wlr_out"
-    if (( attempt < WLR_RETRY_MAX )); then
+    if [[ "$wlr_out" == *"failed to connect to display"* ]]; then
+      log "Error: Wayland compositor unreachable. Aborting retries."
+      return 1
+    fi
+    if (( attempt < max_retries )); then
       sleep "$RETRY_DELAY_SEC"
     fi
     attempt=$((attempt + 1))
@@ -1244,6 +1333,10 @@ auto_update_wayland_display() {
 #   0 on success.
 # ==============================================================================
 cmd_stop_swayidle() {
+  _with_display_lock _cmd_stop_swayidle_locked
+}
+
+_cmd_stop_swayidle_locked() {
   if ! pgrep -x "swayidle" >/dev/null 2>&1; then
     log "swayidle not running"
     return 0
@@ -1304,6 +1397,10 @@ try_systemd_run() {
 #   0 on success.
 # ==============================================================================
 cmd_start_swayidle() {
+  _with_display_lock _cmd_start_swayidle_locked
+}
+
+_cmd_start_swayidle_locked() {
   if pgrep -x "swayidle" >/dev/null 2>&1; then
     log "swayidle already running"
     return 0
@@ -1423,21 +1520,6 @@ _restart_swayidle_on_hdmi_change() {
     return 0
   fi
 
-  local lock_file="${USM_RUN_DIR:-}/idle_off.lock"
-  if [[ "$hdmi_state" == "$STATE_HDMI_CONN" ]] && \
-     [[ -n "${USM_RUN_DIR:-}" && -f "$lock_file" ]]; then
-    local idle_state=""
-    idle_state=$(cat "$lock_file" 2>/dev/null || true)
-    if [[ "$idle_state" == "$MODE_EXT" || "$idle_state" == "$MODE_DUAL" ]]; then
-      log "HDMI connected during idle-off ($idle_state): waking HDMI."
-      _usm_wake_hdmi_dpms || true
-      rm -f "$lock_file"
-    else
-      log "HDMI connected during idle-off ($idle_state): clearing stale lock."
-      rm -f "$lock_file"
-    fi
-  fi
-
   log "HDMI state is '$hdmi_state': restarting swayidle."
   cmd_stop_swayidle
   cmd_start_swayidle || true
@@ -1482,6 +1564,18 @@ _sync_usm_swayidle_on_startup() {
 manage_swayidle() {
   local hdmi_state="$1"
   local idle_mode="${USM_HDMI_IDLE_MODE:-$HDMI_IDLE_NO_SCREEN_OFF}"
+  local lock_file="${USM_RUN_DIR:-}/idle_off.lock"
+  if [[ "$hdmi_state" == "$STATE_HDMI_CONN" && \
+        -n "${USM_RUN_DIR:-}" && -f "$lock_file" ]]; then
+    local stale_st=""
+    stale_st=$(cat "$lock_file" 2>/dev/null || true)
+    log "HDMI connected during idle-off ($stale_st): clearing stale lock."
+    _is_sysfs_idle_off_state "$stale_st" && _usm_hdmi_sysfs_detect_and_wait 10
+    if [[ "$stale_st" == "$MODE_EXT" || "$stale_st" == "$MODE_DUAL" ]]; then
+      _usm_wake_hdmi_dpms || true
+    fi
+    rm -f "$lock_file"
+  fi
 
   if [[ "$idle_mode" != "$HDMI_IDLE_DISABLE" ]]; then
     if [[ "$idle_mode" == "$HDMI_IDLE_NO_SCREEN_OFF" ]]; then
@@ -1882,6 +1976,11 @@ handle_event_resume() {
   rm -f "$USM_RUN_DIR/usm_suspending.lock"
   sleep 3
   if [[ -n "${USM_RUN_DIR:-}" && -f "$USM_RUN_DIR/idle_off.lock" ]]; then
+    local res_st=""
+    res_st=$(cat "$USM_RUN_DIR/idle_off.lock" 2>/dev/null || true)
+    if _is_sysfs_idle_off_state "$res_st"; then
+      _usm_hdmi_sysfs_detect_and_wait 15
+    fi
     _usm_wake_hdmi_dpms || true
     rm -f "$USM_RUN_DIR/idle_off.lock"
   fi
@@ -2061,6 +2160,8 @@ cmd_log_disable() {
 cmd_screen_int() {
   local mode="${1:-}"
   log "Starting cmd_screen_int."
+  local was_int_on=false
+  usm_is_screen_on "$SCREEN_OUT_INT" && was_int_on=true
   local ret=0
 
   exec_wlr_randr \
@@ -2075,34 +2176,48 @@ cmd_screen_int() {
     return 0
   fi
 
-  sleep "$RETRY_DELAY_SEC"
-  log "First try failed. Starting fallback sequence."
-
-  if usm_is_screen_on "$SCREEN_OUT_EXT"; then
-    log "Fallback: Turning off external screen..."
-    exec_wlr_randr \
-      "$SCREEN_ENABLED_SKIP" \
-      "$SCREEN_ENABLED_NO" \
-      "$SCREEN_RES_1024_768" || true
+  if ! wlr-randr >/dev/null 2>&1; then
+    log "Error: Wayland compositor unreachable during cmd_screen_int."
+    return 1
   fi
 
-  if usm_is_screen_on "$SCREEN_OUT_INT"; then
-    log "Fallback: Turning off internal screen temporarily..."
-    exec_wlr_randr \
-      "$SCREEN_ENABLED_NO" \
-      "$SCREEN_ENABLED_SKIP" \
-      "$SCREEN_RES_1024_768" || true
+  # Ground-truth check: labwc commits heads sequentially without rollback.
+  # Never turn off an already-enabled DSI-2 (prevents 0x0 swapchain crash).
+  if _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 3 0.2; then
+    if usm_is_screen_on "$SCREEN_OUT_EXT"; then
+      log "Best-effort: Turning off external screen ($SCREEN_OUT_EXT)..."
+      exec_wlr_randr \
+        "$SCREEN_ENABLED_SKIP" "$SCREEN_ENABLED_NO" "" 1 || true
+    fi
+    if [[ "$was_int_on" != "true" ]]; then
+      [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Internal Screen Enabled"
+      log "State verify: $SCREEN_OUT_INT is ON; recovered internal screen."
+      return 0
+    fi
+    log "Error: $SCREEN_OUT_INT was already ON; transition failed."
+    return 1
   fi
 
-  log "Fallback: Enabling internal screen..."
+  log "First try failed and $SCREEN_OUT_INT is OFF. Enabling $SCREEN_OUT_INT."
   ret=0
   exec_wlr_randr \
-    "$SCREEN_ENABLED_YES" \
-    "$SCREEN_ENABLED_SKIP" \
-    "$SCREEN_RES_1024_768" || ret=$?
+    "$SCREEN_ENABLED_YES" "$SCREEN_ENABLED_SKIP" "" 1 || ret=$?
+  if [[ $ret -ne 0 ]] && usm_is_screen_on "$SCREEN_OUT_EXT"; then
+    log "Fallback: Turning off external screen before final DSI retry..."
+    exec_wlr_randr \
+      "$SCREEN_ENABLED_SKIP" "$SCREEN_ENABLED_NO" "" 1 || true
+    ret=0
+    exec_wlr_randr \
+      "$SCREEN_ENABLED_YES" "$SCREEN_ENABLED_SKIP" "" 1 || ret=$?
+  fi
 
-  log "Fallback internal enable returned: $ret"
-  return "$ret"
+  if _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 3 0.2; then
+    [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Internal Screen Enabled"
+    log "Fallback internal enable verified ON."
+    return 0
+  fi
+  log "Fallback internal enable failed (ret: $ret)."
+  return 1
 }
 
 # ==============================================================================
@@ -2114,6 +2229,8 @@ cmd_screen_int() {
 cmd_screen_ext() {
   local mode="${1:-}"
   log "Starting cmd_screen_ext."
+  local was_ext_on=false
+  usm_is_screen_on "$SCREEN_OUT_EXT" && was_ext_on=true
   local ret=0
 
   exec_wlr_randr \
@@ -2122,7 +2239,14 @@ cmd_screen_ext() {
     "${USM_EXT_RES:-}" || ret=$?
   log "First exec_wlr_randr returned: $ret"
 
-  if [[ $ret -eq 0 ]]; then
+  if [[ $ret -eq 0 ]] || \
+     ([[ "$was_ext_on" != "true" ]] && \
+      _usm_wait_output_state "$SCREEN_OUT_EXT" "$FLAG_YES" 2 0.2); then
+    if [[ $ret -ne 0 ]] && usm_is_screen_on "$SCREEN_OUT_INT"; then
+      log "State verify: $SCREEN_OUT_EXT is ON; disabling $SCREEN_OUT_INT..."
+      exec_wlr_randr \
+        "$SCREEN_ENABLED_NO" "$SCREEN_ENABLED_SKIP" "" 1 || true
+    fi
     _usm_wake_hdmi_dpms || true
     [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "External Screen Enabled"
     log "Successfully set to external screen."
@@ -2148,6 +2272,10 @@ cmd_screen_ext() {
 cmd_screen_dual() {
   local mode="${1:-}"
   log "Starting cmd_screen_dual."
+  local was_int_on=false
+  usm_is_screen_on "$SCREEN_OUT_INT" && was_int_on=true
+  local was_ext_on=false
+  usm_is_screen_on "$SCREEN_OUT_EXT" && was_ext_on=true
   local ret=0
 
   exec_wlr_randr \
@@ -2166,10 +2294,21 @@ cmd_screen_dual() {
     "${USM_EXT_RES:-}" || ret=$?
   log "Second exec_wlr_randr returned: $ret"
 
-  if [[ $ret -eq 0 ]]; then
+  if [[ $ret -eq 0 ]] || \
+     ([[ "$was_int_on" != "true" || "$was_ext_on" != "true" ]] && \
+      _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 2 0.2 && \
+      _usm_wait_output_state "$SCREEN_OUT_EXT" "$FLAG_YES" 2 0.2); then
     _usm_wake_hdmi_dpms || true
     [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Dual Screen Enabled"
     log "Successfully set to dual screen."
+    return 0
+  fi
+
+  if [[ "$was_int_on" != "true" ]] && \
+     _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 2 0.2 && \
+     ! usm_is_screen_on "$SCREEN_OUT_EXT"; then
+    [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Internal Screen Enabled"
+    log "Dual failed; $SCREEN_OUT_INT already verified ON as safe fallback."
     return 0
   fi
 
@@ -2217,6 +2356,10 @@ _cmd_screen_off_locked() {
   fi
 
   setup_runtime_dir
+  local off_st=""
+  [[ -f "$USM_RUN_DIR/idle_off.lock" ]] && \
+    off_st=$(cat "$USM_RUN_DIR/idle_off.lock" 2>/dev/null || true)
+  _is_sysfs_idle_off_state "$off_st" && _usm_hdmi_sysfs_detect_and_wait 0
   rm -f "$USM_RUN_DIR/idle_off.lock"
 
   # Check internal screen state
@@ -2235,9 +2378,12 @@ _cmd_screen_off_locked() {
     "$SCREEN_ENABLED_SKIP" \
     "$SCREEN_RES_1024_768" || ret=$?
 
-  if [[ $ret -eq 0 ]]; then
+  if [[ $ret -eq 0 ]] || \
+     (wlr-randr >/dev/null 2>&1 && \
+      _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_NO" 2 0.2); then
     notify_user "Screen Turned Off"
     log "Successfully turned off internal screen."
+    ret=0
   else
     log "Failed to turn off screen. (ret: $ret)"
   fi
@@ -2345,6 +2491,15 @@ _cmd_screen_on_locked() {
   fi
 
   setup_runtime_dir
+  local on_st=""
+  [[ -f "$USM_RUN_DIR/idle_off.lock" ]] && \
+    on_st=$(cat "$USM_RUN_DIR/idle_off.lock" 2>/dev/null || true)
+  if _is_sysfs_idle_off_state "$on_st"; then
+    _usm_hdmi_sysfs_detect_and_wait 15
+    if is_ext_connected; then
+      sleep 1
+    fi
+  fi
   rm -f "$USM_RUN_DIR/idle_off.lock"
   _clear_manual_off_and_restore_swayidle
 
@@ -2449,36 +2604,67 @@ _cmd_idle_off_locked() {
 
   local ext_off=1
   local int_off=1
+  local idle_mode="${USM_HDMI_IDLE_MODE:-$HDMI_IDLE_NO_SCREEN_OFF}"
+  local used_sysfs=false
 
-  # Turn off internal DSI-2 BEFORE external wlopm --off: wlr-randr commits all
-  # enabled heads and would otherwise re-enable HDMI-A-1 DPMS in dual mode.
-  if usm_is_screen_on "$SCREEN_OUT_INT"; then
-    log "Idle-off: turning off internal screen ($SCREEN_OUT_INT)."
-    if exec_wlr_randr "$SCREEN_ENABLED_NO" "$SCREEN_ENABLED_SKIP" \
-         "$SCREEN_RES_1024_768"; then
-      int_off=0
-    else
-      log "Warning: Idle-off failed to disable $SCREEN_OUT_INT."
-    fi
-  fi
-
-  if usm_is_screen_on "$SCREEN_OUT_EXT"; then
-    if command -v wlopm >/dev/null 2>&1; then
-      log "Idle-off: turning off external screen ($SCREEN_OUT_EXT) via wlopm."
-      local pre_state="$MODE_EXT"
-      [[ $int_off -eq 0 ]] && pre_state="$MODE_DUAL"
-      printf "%s\n" "$pre_state" > "$USM_RUN_DIR/idle_off.lock"
-      local err_msg=""
-      if err_msg=$(wlopm --off "$SCREEN_OUT_EXT" 2>&1); then
-        ext_off=0
-      else
-        if [[ $int_off -ne 0 ]]; then
-          rm -f "$USM_RUN_DIR/idle_off.lock"
+  if [[ "$idle_mode" == "$HDMI_IDLE_SYSFS_OFF" ]] && \
+     usm_is_screen_on "$SCREEN_OUT_EXT"; then
+    local pre_st="$MODE_EXT_SYSFS"
+    usm_is_screen_on "$SCREEN_OUT_INT" && pre_st="$MODE_DUAL_SYSFS"
+    printf "%s\n" "$pre_st" > "$USM_RUN_DIR/idle_off.lock"
+    log "Idle-off: turning off $SCREEN_OUT_EXT via DRM sysfs status=off."
+    if _usm_hdmi_sysfs_off; then
+      ext_off=0
+      used_sysfs=true
+      if usm_is_screen_on "$SCREEN_OUT_INT"; then
+        log "Idle-off: turning off internal screen ($SCREEN_OUT_INT)."
+        if exec_wlr_randr "$SCREEN_ENABLED_NO" "$SCREEN_ENABLED_SKIP" \
+             "$SCREEN_RES_1024_768" || \
+           (wlr-randr >/dev/null 2>&1 && \
+            _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_NO" 2 0.2); then
+          int_off=0
+        else
+          log "Warning: Idle-off failed to disable $SCREEN_OUT_INT."
         fi
-        log "Warning: wlopm --off $SCREEN_OUT_EXT failed: $err_msg"
       fi
     else
-      log "Warning: wlopm not found; skipping external screen idle-off."
+      rm -f "$USM_RUN_DIR/idle_off.lock"
+      log "Error: sysfs-off failed for $SCREEN_OUT_EXT; aborting idle-off."
+      return 1
+    fi
+  else
+    # Turn off internal DSI-2 BEFORE external wlopm --off: wlr-randr commits
+    # all enabled heads and would otherwise re-enable HDMI-A-1 DPMS in dual.
+    if usm_is_screen_on "$SCREEN_OUT_INT"; then
+      log "Idle-off: turning off internal screen ($SCREEN_OUT_INT)."
+      if exec_wlr_randr "$SCREEN_ENABLED_NO" "$SCREEN_ENABLED_SKIP" \
+           "$SCREEN_RES_1024_768" || \
+         (wlr-randr >/dev/null 2>&1 && \
+          _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_NO" 2 0.2); then
+        int_off=0
+      else
+        log "Warning: Idle-off failed to disable $SCREEN_OUT_INT."
+      fi
+    fi
+
+    if usm_is_screen_on "$SCREEN_OUT_EXT"; then
+      if command -v wlopm >/dev/null 2>&1; then
+        log "Idle-off: turning off $SCREEN_OUT_EXT via wlopm."
+        local pre_state="$MODE_EXT"
+        [[ $int_off -eq 0 ]] && pre_state="$MODE_DUAL"
+        printf "%s\n" "$pre_state" > "$USM_RUN_DIR/idle_off.lock"
+        local err_msg=""
+        if err_msg=$(wlopm --off "$SCREEN_OUT_EXT" 2>&1); then
+          ext_off=0
+        else
+          if [[ $int_off -ne 0 ]]; then
+            rm -f "$USM_RUN_DIR/idle_off.lock"
+          fi
+          log "Warning: wlopm --off $SCREEN_OUT_EXT failed: $err_msg"
+        fi
+      else
+        log "Warning: wlopm not found; skipping external screen idle-off."
+      fi
     fi
   fi
 
@@ -2494,6 +2680,10 @@ _cmd_idle_off_locked() {
     return 0
   fi
 
+  if [[ "$used_sysfs" == "true" ]]; then
+    [[ "$idle_state" == "$MODE_DUAL" ]] && idle_state="$MODE_DUAL_SYSFS"
+    [[ "$idle_state" == "$MODE_EXT" ]] && idle_state="$MODE_EXT_SYSFS"
+  fi
   printf "%s\n" "$idle_state" > "$USM_RUN_DIR/idle_off.lock"
   log "Idle-off completed (state: $idle_state)."
 }
@@ -2531,8 +2721,31 @@ _cmd_idle_on_locked() {
 
   local wake_rc=0
   local handled_int=false
-  if [[ "$idle_state" == "$MODE_EXT" || "$idle_state" == "$MODE_DUAL" ]]; then
-    if is_ext_connected || usm_is_screen_detected "$SCREEN_OUT_EXT"; then
+  if [[ "$idle_state" == "$MODE_EXT" || "$idle_state" == "$MODE_DUAL" || \
+        "$idle_state" == "$MODE_EXT_SYSFS" || \
+        "$idle_state" == "$MODE_DUAL_SYSFS" ]]; then
+    if _is_sysfs_idle_off_state "$idle_state"; then
+      log "Idle-on: restoring $SCREEN_OUT_EXT via DRM sysfs status=detect."
+      _usm_hdmi_sysfs_detect_and_wait 20
+      if is_ext_connected || usm_is_screen_detected "$SCREEN_OUT_EXT"; then
+        sleep 1
+        if ! usm_is_screen_on "$SCREEN_OUT_EXT" || \
+           [[ -n "${USM_EXT_RES:-}" ]]; then
+          exec_wlr_randr "$SCREEN_ENABLED_SKIP" "$SCREEN_ENABLED_YES" \
+            "${USM_EXT_RES:-}" 1 || true
+        fi
+        if ! _usm_wait_output_state "$SCREEN_OUT_EXT" "$FLAG_YES" 5 0.2; then
+          cmd_screen_int "$FLAG_SILENT" || wake_rc=$?
+          handled_int=true
+        fi
+      else
+        log "Idle-on: HDMI unplugged during sysfs sleep; recovering DSI-2."
+        cmd_screen_int "$FLAG_SILENT" || wake_rc=$?
+        handled_int=true
+        touch "$USM_RUN_DIR/state_dirty"
+        manage_swayidle "$STATE_HDMI_DISC"
+      fi
+    elif is_ext_connected || usm_is_screen_detected "$SCREEN_OUT_EXT"; then
       if usm_is_screen_on "$SCREEN_OUT_EXT" && _usm_wake_hdmi_dpms; then
         log "Idle-on: woke $SCREEN_OUT_EXT via wlopm."
       else
@@ -2554,14 +2767,17 @@ _cmd_idle_on_locked() {
   fi
 
   if [[ "$handled_int" != "true" ]] && \
-     [[ "$idle_state" == "$MODE_INT" || "$idle_state" == "$MODE_DUAL" ]]; then
+     [[ "$idle_state" == "$MODE_INT" || "$idle_state" == "$MODE_DUAL" || \
+        "$idle_state" == "$MODE_DUAL_SYSFS" ]]; then
     if usm_is_screen_detected "$SCREEN_OUT_EXT" && \
        [[ "${USM_MODE:-$CONF_MODE_SINGLE}" == "$CONF_MODE_SINGLE" ]]; then
       log "Idle-on: HDMI active in single mode; skipping DSI wake."
     elif ! usm_is_screen_on "$SCREEN_OUT_INT"; then
       log "Idle-on: waking internal screen ($SCREEN_OUT_INT)."
       if ! exec_wlr_randr "$SCREEN_ENABLED_YES" "$SCREEN_ENABLED_SKIP" \
-             "$SCREEN_RES_1024_768"; then
+             "$SCREEN_RES_1024_768" && \
+         ! (wlr-randr >/dev/null 2>&1 && \
+            _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 2 0.2); then
         log "Error: Idle-on failed to enable $SCREEN_OUT_INT."
         return 1
       fi
@@ -2584,8 +2800,8 @@ _cmd_idle_on_locked() {
 #
 # Toggles the screen state. If the screen is currently in idle-off state,
 # wakes it via cmd_idle_on (including external HDMI). Otherwise, if the
-# external screen is active, the action is disabled; if internal is on, calls
-# cmd_screen_off; if off, calls cmd_screen_on.
+# external screen is active, pauses swayidle and turns it off via cmd_idle_off;
+# if internal is on, calls cmd_screen_off; if off, calls cmd_screen_on.
 #
 # Globals:
 #   SCREEN_OUT_EXT
@@ -2945,11 +3161,18 @@ cmd_monitor() {
   if [[ -f "$USM_RUN_DIR/idle_off.lock" ]]; then
     local stale_idle=""
     stale_idle=$(cat "$USM_RUN_DIR/idle_off.lock" 2>/dev/null || true)
-    if [[ "$stale_idle" == "$MODE_EXT" || "$stale_idle" == "$MODE_DUAL" ]]; then
+    if _is_sysfs_idle_off_state "$stale_idle"; then
+      log "Stale sysfs idle_off.lock ($stale_idle) at startup: detect."
+      _usm_hdmi_sysfs_detect_and_wait 15
+    elif [[ "$stale_idle" == "$MODE_EXT" || \
+            "$stale_idle" == "$MODE_DUAL" ]]; then
       log "Stale idle_off.lock ($stale_idle) found at startup: waking HDMI."
       _usm_wake_hdmi_dpms || true
     fi
     rm -f "$USM_RUN_DIR/idle_off.lock"
+  elif [[ "${USM_HDMI_IDLE_MODE:-}" == "$HDMI_IDLE_SYSFS_OFF" ]] && \
+       ! is_ext_connected; then
+    _usm_hdmi_sysfs_detect_and_wait 5
   fi
   _sync_usm_swayidle_on_startup
   _with_display_lock update_display_by_hdmi_state || true
@@ -3074,6 +3297,15 @@ cleanup_on_exit() {
   log "Monitor daemon terminating. Running cleanup..."
   run_hook "$HOOK_USM_STOP"
   [[ -z "${USM_RUN_DIR:-}" ]] || rm -f "$USM_RUN_DIR/usm_suspending.lock"
+  if [[ -n "${USM_RUN_DIR:-}" && -f "$USM_RUN_DIR/idle_off.lock" ]]; then
+    local exit_idle=""
+    exit_idle=$(cat "$USM_RUN_DIR/idle_off.lock" 2>/dev/null || true)
+    if _is_sysfs_idle_off_state "$exit_idle"; then
+      log "Service exiting during sysfs-off: restoring detect."
+      _usm_hdmi_sysfs_detect_and_wait 0
+      rm -f "$USM_RUN_DIR/idle_off.lock"
+    fi
+  fi
 
   [[ -z "${DBUS_PID:-}" ]] || kill "$DBUS_PID" 2>/dev/null || true
   [[ -z "${UDEV_PID:-}" ]] || kill "$UDEV_PID" 2>/dev/null || true

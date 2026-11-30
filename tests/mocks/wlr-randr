@@ -26,6 +26,46 @@ _save_var() {
   fi
 }
 
+# Mirror kernel DRM sysfs status=off/detect transitions in sandbox tests.
+_sync_mock_hdmi_sysfs() {
+  [[ -n "${USM_SYSFS_ROOT:-}" ]] || return 0
+  local st_dir
+  st_dir=$(find "$USM_SYSFS_ROOT/class/drm" -maxdepth 1 \
+    -name "card*-HDMI-A-1" 2>/dev/null | head -n 1 || true)
+  [[ -n "$st_dir" && -f "$st_dir/status" ]] || return 0
+  local st_val
+  st_val=$(cat "$st_dir/status" 2>/dev/null || true)
+  if [[ "$st_val" == "off" ]]; then
+    WLR_HAS_HDMI="false"
+    WLR_HDMI_ENABLED="no"
+    _save_var "WLR_HAS_HDMI" "false"
+    _save_var "WLR_HDMI_ENABLED" "no"
+    if [[ "${WLR_DSI_ENABLED:-no}" != "yes" ]]; then
+      WLR_HAS_NOOP="true"
+      _save_var "WLR_HAS_NOOP" "true"
+    fi
+  elif [[ "$st_val" == "detect" ]]; then
+    if [[ "${WLR_HDMI_PHYS_CONNECTED:-true}" == "true" ]]; then
+      printf "connected\n" > "$st_dir/status"
+      WLR_HAS_HDMI="true"
+      WLR_HDMI_ENABLED="yes"
+      WLR_HAS_NOOP="false"
+      _save_var "WLR_HAS_HDMI" "true"
+      _save_var "WLR_HDMI_ENABLED" "yes"
+      _save_var "WLR_HAS_NOOP" "false"
+    else
+      printf "disconnected\n" > "$st_dir/status"
+      : > "$st_dir/edid"
+      WLR_HAS_HDMI="false"
+      WLR_HDMI_ENABLED="no"
+      _save_var "WLR_HAS_HDMI" "false"
+      _save_var "WLR_HDMI_ENABLED" "no"
+    fi
+  fi
+}
+
+_sync_mock_hdmi_sysfs
+
 _print_output() {
   local name="$1"
   local enabled="$2"
@@ -73,6 +113,7 @@ new_hdmi_mode="${WLR_HDMI_CURRENT_MODE:-${WLR_HDMI_PREFERRED:-}}"
 hdmi_mode_set=false
 req_dsi_on=false
 req_dsi_off=false
+req_hdmi_touched=false
 
 while (( $# > 0 )); do
   case "$1" in
@@ -85,6 +126,7 @@ while (( $# > 0 )); do
       elif [[ "$cur_out" == "HDMI-A-1" && \
               "${WLR_HAS_HDMI:-false}" == "true" ]]; then
         out_exists=true
+        req_hdmi_touched=true
       elif [[ "$cur_out" == "NOOP-1" && \
               "${WLR_HAS_NOOP:-false}" == "true" ]]; then
         out_exists=true
@@ -166,9 +208,46 @@ if [[ "${WLR_CANCEL_APPLY:-false}" == "true" ]]; then
   exit 1
 fi
 
+if [[ "${WLR_FAIL_CONNECT_ON_APPLY:-false}" == "true" ]]; then
+  _save_var "WLR_CONNECT_FAIL" "true"
+  printf "failed to connect to display\n" >&2
+  exit 1
+fi
+
 if [[ "${WLR_FAIL_APPLY:-false}" == "true" ]]; then
   printf "failed to apply configuration\n" >&2
   exit 1
+fi
+
+# Mirror non-atomic labwc per-head commit under HDMI CRTC deadlock:
+# DSI-2 commits even when HDMI-A-1 fails, and turning off an active DSI-2
+# while HDMI is deadlocked triggers the 0x0 swapchain SIGABRT crash.
+if [[ "${WLR_HDMI_CRTC_DEADLOCK:-false}" == "true" ]]; then
+  was_dsi="${WLR_DSI_ENABLED:-no}"
+  if [[ "$req_dsi_on" == "true" || "$req_dsi_off" == "true" ]]; then
+    _save_var "WLR_DSI_ENABLED" "$new_dsi"
+    bl_power_file="${USM_SYSFS_ROOT}/class/backlight/backlight@0/bl_power"
+    if [[ -f "$bl_power_file" ]]; then
+      if [[ "$req_dsi_off" == "true" ]]; then
+        printf "4\n" > "$bl_power_file"
+      elif [[ "$req_dsi_on" == "true" ]]; then
+        printf "0\n" > "$bl_power_file"
+      fi
+    fi
+  fi
+  if [[ "${WLR_LABWC_CRASH_ON_ZERO_OUTPUT:-false}" == "true" && \
+        "$was_dsi" == "yes" && "$req_dsi_off" == "true" && \
+        "${WLR_HDMI_ENABLED:-no}" == "no" ]]; then
+    _save_var "WLR_COMPOSITOR_CRASHED" "true"
+    _save_var "WLR_CONNECT_FAIL" "true"
+    printf "failed to apply configuration\n" >&2
+    exit 1
+  fi
+  if [[ "$req_hdmi_touched" == "true" ]]; then
+    printf "failed to apply configuration\n" >&2
+    exit 1
+  fi
+  exit 0
 fi
 
 # Mirror RPi libliftoff0 0x333c permanent CRTC deadlock after out-of-band

@@ -26,7 +26,7 @@
   - FORBIDDEN: Adding Python, Node.js, Perl, Ruby, Go, or Rust runtime dependencies to `src/` or `install.sh`.
   - FORBIDDEN: `package.json`, `requirements.txt`, `node_modules`, or external third-party daemon frameworks.
   - FORBIDDEN: Using `wlopm --off *` / `wlopm --on *` in USM-managed idle scripts, as wildcard output power commands wake `DSI-2` during HDMI `single` mode.
-  - FORBIDDEN: Out-of-band sysfs writes to `DSI-2/status`, `fb0/blank`, or `HDMI-A-1/status=off` during normal display switching, as out-of-band DSI DRM/fbdev mutations trigger the Raspberry Pi `libliftoff0` (`0x333c`) permanent CRTC deadlock and forcing HDMI DRM `off` destroys kernel Hot Plug Detect (HPD).
+  - FORBIDDEN: Out-of-band sysfs writes to `DSI-2/status` or `fb0/blank`, or writing `HDMI-A-1/status=off` during normal display switching, as out-of-band DSI DRM/fbdev mutations trigger the Raspberry Pi `libliftoff0` (`0x333c`) permanent CRTC deadlock and leaving HDMI DRM `off` destroys kernel Hot Plug Detect (HPD). (Bounded exception: opt-in `USM_HDMI_IDLE_MODE="sysfs-off"` may write `off` to `HDMI-A-1/status` ONLY while `HDMI-A-1` is enabled and MUST guarantee `detect` restoration on wake, startup, resume, and exit.)
 </strict_stack_boundaries>
 
 <developer_ux_and_naming_rules>
@@ -74,7 +74,7 @@ Every AI agent writing or refactoring code for this project MUST strictly uphold
    - `handle_event_udev()` MUST ignore DRM `change` events where `current_state == LAST_STATE` rather than dropping subsequent transitions via timestamp cooldowns.
 3. **Wayland-Only Display Power, HPD Preservation & `kanshi` Isolation**:
    - Normal display switching MUST control outputs exclusively via Wayland (`wlr-randr` and targeted `wlopm` for `$SCREEN_OUT_EXT`). Out-of-band sysfs writes to `DSI-2/status` or `fb0/blank` are strictly forbidden because they trigger the Raspberry Pi `libliftoff0` (`0x333c`) `EINVAL -> EPERM` permanent CRTC deadlock; the kernel `panel-cwu50` driver automatically toggles `bl_power` (`4`/`0`) on `wlr-randr --output DSI-2 --off/--on` while preserving user brightness.
-   - USM MUST NEVER write `off` to `HDMI-A-1/status`, permanently preserving kernel Hot Plug Detect (HPD).
+   - USM MUST NEVER write `off` to `HDMI-A-1/status` during normal display switching, preserving kernel Hot Plug Detect (HPD). Only opt-in `USM_HDMI_IDLE_MODE="sysfs-off"` may write `off` to `HDMI-A-1/status` while `HDMI-A-1` is `Enabled: yes` (bypassing `libliftoff0` `0x333c` without touching `DSI-2` in `single` mode), and MUST restore `detect` on wake (`idle-on`), `screen-on`, `screen-off`, `resume`, `cmd_monitor` startup, and `cleanup_on_exit`.
    - `cmd_monitor()` MUST synchronously stop the current user's `/usr/bin/kanshi` (polling up to 1s) after `wait_for_compositor` and before initial display reconciliation, without modifying `/etc/xdg/labwc/autostart` or `~/.config/kanshi/config`.
 4. **Anti-Blackout & `NOOP` Output Guards**:
    - `exec_wlr_randr()` MUST abort with exit code 1 before disabling any placeholder `NOOP` output if no target `--output` arguments were configured (`(( ${#full_cmd[@]} == 1 ))`) or if external screen was requested ON while missing.
