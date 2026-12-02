@@ -19,6 +19,7 @@ readonly DSI_POLL_INTERVAL_SEC="0.5"
 readonly DSI_POLL_MAX_ATTEMPTS=6
 readonly DSI_POLL_TIMEOUT_SEC=3
 readonly NOTIFY_TIMEOUT_MS=10000
+readonly NOTIFY_DELAY_SEC=4
 readonly RETRY_DELAY_SEC=2
 readonly SYSTEMD_RUN_TIMEOUT_SEC="2"
 
@@ -76,6 +77,8 @@ readonly PROFILE_IDX_ON=1
 LAST_STATE="unknown"
 LAST_SWAYIDLE_HDMI_STATE="unknown"
 USM_VERSION="unknown"
+_USM_LOCK_FD=""
+_usm_notify_seq=0
 START_TIME_YYMMDD=$(date +%y%m%d)
 
 if [[ -f "$VER_FILE" ]]; then
@@ -137,6 +140,57 @@ notify_user() {
   if command -v notify-send >/dev/null 2>&1; then
     notify-send -t "$NOTIFY_TIMEOUT_MS" "USM" "$msg" || true
   fi
+}
+
+# ==============================================================================
+# _notify_delayed
+#
+# Sends a desktop notification asynchronously after NOTIFY_DELAY_SEC seconds
+# if the sequence token, lock state, and expected display mode still match.
+# ==============================================================================
+_notify_delayed() {
+  local mode="$1"
+  local expected_mode="$2"
+  local msg="$3"
+  [[ "$mode" == "$FLAG_SILENT" ]] && return 0
+
+  local notify_bin=""
+  notify_bin=$(command -v notify-send 2>/dev/null || true)
+  [[ -n "$notify_bin" ]] || return 0
+
+  setup_runtime_dir
+  _usm_notify_seq=$(( _usm_notify_seq + 1 ))
+  local token
+  token="$(date +%s%N 2>/dev/null || date +%s)_$$_${_usm_notify_seq}"
+  local uid=""
+  uid=$(id -u)
+  local seq_file="$USM_RUN_DIR/usm_notify_${uid}.seq"
+  local tmp_file="${seq_file}.$$.${_usm_notify_seq}"
+  if ! printf "%s\n" "$token" > "$tmp_file" 2>/dev/null || \
+     ! mv -f "$tmp_file" "$seq_file" 2>/dev/null; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    return 0
+  fi
+
+  (
+    set +e
+    set +o pipefail
+    trap - EXIT INT TERM HUP
+    if [[ -n "${_USM_LOCK_FD:-}" ]]; then
+      exec {_USM_LOCK_FD}>&- 2>/dev/null || true
+    fi
+    sleep "$NOTIFY_DELAY_SEC"
+    [[ -x "$notify_bin" ]] || exit 0
+    local cur=""
+    cur=$(cat "$seq_file" 2>/dev/null || true)
+    [[ "$cur" == "$token" ]] || exit 0
+    [[ ! -f "$USM_RUN_DIR/usm_suspending.lock" ]] || exit 0
+    [[ ! -f "$USM_RUN_DIR/idle_off.lock" ]] || exit 0
+    [[ ! -f "$USM_RUN_DIR/manual_off.lock" ]] || exit 0
+    is_state_matching "$expected_mode" || exit 0
+    "$notify_bin" -t "$NOTIFY_TIMEOUT_MS" "USM" "$msg" || true
+  ) </dev/null >/dev/null 2>&1 &
+  return 0
 }
 
 # ==============================================================================
@@ -510,8 +564,10 @@ _with_display_lock() {
     return 1
   fi
   USM_DISPLAY_LOCK_HELD=1
+  _USM_LOCK_FD="$lock_fd"
   local rc=0
   "$@" || rc=$?
+  _USM_LOCK_FD=""
   USM_DISPLAY_LOCK_HELD=0
   flock -u "$lock_fd" || true
   exec {lock_fd}>&-
@@ -2171,7 +2227,7 @@ cmd_screen_int() {
   log "First exec_wlr_randr returned: $ret"
 
   if [[ $ret -eq 0 ]]; then
-    [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Internal Screen Enabled"
+    _notify_delayed "$mode" "$MODE_INT" "Internal Screen Enabled"
     log "Successfully set to internal screen."
     return 0
   fi
@@ -2190,7 +2246,7 @@ cmd_screen_int() {
         "$SCREEN_ENABLED_SKIP" "$SCREEN_ENABLED_NO" "" 1 || true
     fi
     if [[ "$was_int_on" != "true" ]]; then
-      [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Internal Screen Enabled"
+      _notify_delayed "$mode" "$MODE_INT" "Internal Screen Enabled"
       log "State verify: $SCREEN_OUT_INT is ON; recovered internal screen."
       return 0
     fi
@@ -2212,7 +2268,7 @@ cmd_screen_int() {
   fi
 
   if _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 3 0.2; then
-    [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Internal Screen Enabled"
+    _notify_delayed "$mode" "$MODE_INT" "Internal Screen Enabled"
     log "Fallback internal enable verified ON."
     return 0
   fi
@@ -2248,7 +2304,7 @@ cmd_screen_ext() {
         "$SCREEN_ENABLED_NO" "$SCREEN_ENABLED_SKIP" "" 1 || true
     fi
     _usm_wake_hdmi_dpms || true
-    [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "External Screen Enabled"
+    _notify_delayed "$mode" "$MODE_EXT" "External Screen Enabled"
     log "Successfully set to external screen."
     return 0
   fi
@@ -2299,7 +2355,7 @@ cmd_screen_dual() {
       _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 2 0.2 && \
       _usm_wait_output_state "$SCREEN_OUT_EXT" "$FLAG_YES" 2 0.2); then
     _usm_wake_hdmi_dpms || true
-    [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Dual Screen Enabled"
+    _notify_delayed "$mode" "$MODE_DUAL" "Dual Screen Enabled"
     log "Successfully set to dual screen."
     return 0
   fi
@@ -2307,7 +2363,7 @@ cmd_screen_dual() {
   if [[ "$was_int_on" != "true" ]] && \
      _usm_wait_output_state "$SCREEN_OUT_INT" "$FLAG_YES" 2 0.2 && \
      ! usm_is_screen_on "$SCREEN_OUT_EXT"; then
-    [[ "$mode" != "$FLAG_SILENT" ]] && notify_user "Internal Screen Enabled"
+    _notify_delayed "$mode" "$MODE_INT" "Internal Screen Enabled"
     log "Dual failed; $SCREEN_OUT_INT already verified ON as safe fallback."
     return 0
   fi
