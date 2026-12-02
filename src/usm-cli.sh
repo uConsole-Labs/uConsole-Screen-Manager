@@ -721,7 +721,7 @@ is_ext_connected() {
 check_display_state() {
   local output="$1"
   local expected="$2"
-  if wlr-randr | grep -A 5 "^$output" | grep -q "Enabled: yes"; then
+  if usm_is_screen_on "$output"; then
     [[ "$expected" == "$FLAG_YES" ]]
   else
     [[ "$expected" == "$FLAG_NO" ]]
