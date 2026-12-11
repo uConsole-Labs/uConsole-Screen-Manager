@@ -18,6 +18,7 @@ cd uConsole-Screen-Manager
 
 The installer will set up the background service (`usm.service`) and copy
 the default config. You can safely delete the cloned repo after installation.
+It also prompts (`[Y/n]`) to build and enable the optional `usm-tray` icon.
 
 ## ⚠️ Requirements
 
@@ -91,6 +92,24 @@ Note: USM automatically stops the default `/usr/bin/kanshi` process on daemon
 startup (without modifying `/etc/xdg/labwc/autostart` or
 `~/.config/kanshi/config`), preserves custom non-`wlopm` `swayidle` configs,
 and restores backups on `usm-uninstall`.
+
+## 🖥️ System Tray UI (`usm-tray`, Optional)
+
+Click the USM icon in the right `wf-panel-pi` system tray to open the
+single-level menu (auto-detects `en` / `zh_TW` locale):
+
+- **Read-Only Status**: Current display output and HDMI connection state.
+- **Quick Switch**: `Internal Only` (`screen-int`), `External Only`
+  (`screen-ext`), and `Dual Screen` (`screen-dual`).
+- **Service Control**:
+  `systemctl --user status usm-tray.service`
+  `systemctl --user restart usm-tray.service`
+
+| USM Display State | Tray Icon Name | Meaning |
+| :--- | :--- | :--- |
+| `int` / `ext` | `video-single-display-symbolic` | Single display active |
+| `dual` | `video-joined-displays-symbolic` | Dual display active |
+| `off` / stopped | `computer-fail-symbolic` | Off or USM stopped |
 
 
 ## 🪝 Custom Hooks
@@ -185,6 +204,7 @@ cd uConsole-Screen-Manager
 ```
 
 安裝程式會自動配置背景服務與設定檔。安裝完成後，即可刪除下載的資料夾。
+安裝時亦會詢問（`[Y/n]`）是否編譯並啟用選配的 `usm-tray` 右側系統匣圖示。
 
 ## ⚠️ 系統需求
 
@@ -255,6 +275,24 @@ USM 提供完整的手動控制與測試指令。在終端機輸入 `usm` 即可
 備註：USM 啟動時會自動停用系統預設的 `/usr/bin/kanshi`（不更動
 `/etc/xdg/labwc/autostart` 與 `~/.config/kanshi/config`），並完整保留非
 `wlopm` 的自訂 `swayidle` 設定，於 `usm-uninstall` 時自動還原備份。
+
+## 🖥️ 右側系統匣介面（`usm-tray`，選用）
+
+點擊右側 `wf-panel-pi` 系統匣內的 USM 圖示開啟單層選單（依系統語系自動
+顯示繁中或英文）：
+
+- **唯讀狀態**：顯示目前輸出與 HDMI 連線狀態。
+- **立即切換**：`僅內建螢幕`（`screen-int`）、`僅外接螢幕`（`screen-ext`）、
+  `雙螢幕`（`screen-dual`）。
+- **服務管理**：
+  `systemctl --user status usm-tray.service`
+  `systemctl --user restart usm-tray.service`
+
+| USM 顯示狀態 | 系統匣圖示名稱 | 意義 |
+| :--- | :--- | :--- |
+| `int` / `ext` | `video-single-display-symbolic` | 單螢幕輸出（內建或外接） |
+| `dual` | `video-joined-displays-symbolic` | 雙螢幕同時輸出 |
+| `off` / 已停止 | `computer-fail-symbolic` | 螢幕關閉或 USM 已停止 |
 
 
 ## 🪝 自定義腳本 (Custom Hooks)

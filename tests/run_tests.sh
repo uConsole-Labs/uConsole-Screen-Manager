@@ -24,7 +24,13 @@ fi
 
 printf "\n=== 2. Line Length Check (<= 80 chars) ===\n"
 LONG_LINES=0
-for f in "${SHELL_FILES[@]}"; do
+LENGTH_FILES=("${SHELL_FILES[@]}")
+for uif in "$REPO_ROOT"/ui/usm_tray/*.c \
+           "$REPO_ROOT"/ui/usm_tray/*.h \
+           "$REPO_ROOT"/ui/usm_tray/Makefile; do
+  [[ -f "$uif" ]] && LENGTH_FILES+=("$uif")
+done
+for f in "${LENGTH_FILES[@]}"; do
   while IFS= read -r hit; do
     printf "  [LONG] %s:%s\n" "$f" "$hit" >&2
     LONG_LINES=$((LONG_LINES + 1))
@@ -39,6 +45,16 @@ if (( LONG_LINES == 0 )); then
 else
   printf "[FAIL] Found %d line(s) > 80 chars\n" "$LONG_LINES" >&2
   FAILED=$((FAILED + 1))
+fi
+
+if [[ -d "$REPO_ROOT/ui" ]]; then
+  EXEC_UI=$(find "$REPO_ROOT/ui" -type f -perm /111)
+  if [[ -n "$EXEC_UI" ]]; then
+    printf "[FAIL] Executable files found under ui/:\n%s\n" "$EXEC_UI" >&2
+    FAILED=$((FAILED + 1))
+  else
+    printf "[PASS] No executable (+x) files under ui/\n"
+  fi
 fi
 
 printf "\n=== 3. Static Undefined Constant Check (src/usm-cli.sh) ===\n"

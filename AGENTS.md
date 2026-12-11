@@ -17,6 +17,7 @@
 <strict_stack_boundaries>
 ## 2. Technology Stack & Zero-Dependency Boundaries
 - **Runtime**: GNU Bash (`#!/bin/bash`, `set -euo pipefail`) on Raspberry Pi OS Trixie (Wayland / `labwc`).
+- **Optional C Module (`ui/usm_tray/` only)**: Isolated opt-in locally built GTK3 + `libayatana-appindicator3` system tray (`install.sh` prompt); never required by `src/`, `tests/`, or default headless `install.sh`.
 - **Allowed System Primitives**:
   - Wayland & Display: `wlr-randr`, `wlopm` (strictly targeted to `$SCREEN_OUT_EXT` only; NEVER wildcard `*` and NEVER on `DSI-2`), `swayidle`, Linux DRM/backlight/framebuffer sysfs (`/sys/class/drm`, `/sys/class/backlight`, `/sys/class/graphics/fb0`, `/sys/bus/mipi-dsi/drivers/panel-cwu50`).
   - Events & Services: `udevadm`, `dbus-monitor`, `systemctl --user`, `systemd-run --user`, `journalctl`.
@@ -26,7 +27,7 @@
   - FORBIDDEN: Adding Python, Node.js, Perl, Ruby, Go, or Rust runtime dependencies to `src/` or `install.sh`.
   - FORBIDDEN: `package.json`, `requirements.txt`, `node_modules`, or external third-party daemon frameworks.
   - FORBIDDEN: Using `wlopm --off *` / `wlopm --on *` in USM-managed idle scripts, as wildcard output power commands wake `DSI-2` during HDMI `single` mode.
-  - FORBIDDEN: Out-of-band sysfs writes to `DSI-2/status` or `fb0/blank`, or writing `HDMI-A-1/status=off` during normal display switching, as out-of-band DSI DRM/fbdev mutations trigger the Raspberry Pi `libliftoff0` (`0x333c`) permanent CRTC deadlock and leaving HDMI DRM `off` destroys kernel Hot Plug Detect (HPD). (Bounded exception: opt-in `USM_HDMI_IDLE_MODE="sysfs-off"` may write `off` to `HDMI-A-1/status` ONLY while `HDMI-A-1` is enabled and MUST guarantee `detect` restoration on wake, startup, resume, and exit.)
+  - FORBIDDEN: Out-of-band sysfs writes to `DSI-2/status` or `fb0/blank`, or unguarded `HDMI-A-1/status=off` writes without guaranteed `detect` restoration, as out-of-band DSI DRM/fbdev mutations trigger the Raspberry Pi `libliftoff0` (`0x333c`) permanent CRTC deadlock and leaving HDMI DRM `off` destroys kernel Hot Plug Detect (HPD). (Bounded EXT-only exceptions: `USM_HDMI_IDLE_MODE="sysfs-off"` and manual `screen-int` tracked via `hdmi_sysfs_off.lock` may write `off` to `HDMI-A-1/status` ONLY while `HDMI-A-1` is enabled and MUST guarantee `detect` restoration on switchback, wake, startup, resume, and exit.)
 </strict_stack_boundaries>
 
 <developer_ux_and_naming_rules>
@@ -43,6 +44,7 @@ Every AI Agent contributing to this repository MUST uphold these naming discipli
    - `src/usm-cli.sh`: Main CLI tool, display/hardware/audio/swayidle controller, and event monitor daemon installed to `~/.local/bin/usm-cli.sh`.
    - `src/hooks/usm_hook_*.sh`: Lifecycle hook templates (`hdmi_plug`, `hdmi_unplug`, `usm_start`, `usm_stop`) installed to `~/.config/usm/hooks/`.
    - `systemd/usm.service`: User systemd unit installed to `~/.config/systemd/user/usm.service`.
+   - `systemd/usm-tray.service` & `ui/usm_tray/` (stored `0644`): Optional right-side SNI system tray C module (`usm_tray_core.{h,c}`, `usm_tray.c`, `test_usm_tray.c`, `Makefile`) run via `systemd --user`.
    - `tests/`: Pure-Bash test suite (`run_tests.sh`, `lib/`, `mocks/`, `fixtures/`, `cases/`, `manual/`; all `0644`).
 2. **Function Naming**:
    - `cmd_*`: CLI command entrypoints dispatched by `main()` (e.g., `cmd_monitor`, `cmd_screen_int`, `cmd_screen_ext`, `cmd_screen_dual`, `cmd_screen_on`, `cmd_screen_off`, `cmd_screen_switch`, `cmd_idle_off`, `cmd_idle_on`, `cmd_start_swayidle`, `cmd_stop_swayidle`, `cmd_hdmi_audio_off`, `cmd_status`, `cmd_hw_status`).
@@ -74,7 +76,7 @@ Every AI agent writing or refactoring code for this project MUST strictly uphold
    - `handle_event_udev()` MUST ignore DRM `change` events where `current_state == LAST_STATE` rather than dropping subsequent transitions via timestamp cooldowns.
 3. **Wayland-Only Display Power, HPD Preservation & `kanshi` Isolation**:
    - Normal display switching MUST control outputs exclusively via Wayland (`wlr-randr` and targeted `wlopm` for `$SCREEN_OUT_EXT`). Out-of-band sysfs writes to `DSI-2/status` or `fb0/blank` are strictly forbidden because they trigger the Raspberry Pi `libliftoff0` (`0x333c`) `EINVAL -> EPERM` permanent CRTC deadlock; the kernel `panel-cwu50` driver automatically toggles `bl_power` (`4`/`0`) on `wlr-randr --output DSI-2 --off/--on` while preserving user brightness.
-   - USM MUST NEVER write `off` to `HDMI-A-1/status` during normal display switching, preserving kernel Hot Plug Detect (HPD). Only opt-in `USM_HDMI_IDLE_MODE="sysfs-off"` may write `off` to `HDMI-A-1/status` while `HDMI-A-1` is `Enabled: yes` (bypassing `libliftoff0` `0x333c` without touching `DSI-2` in `single` mode), and MUST restore `detect` on wake (`idle-on`), `screen-on`, `screen-off`, `resume`, `cmd_monitor` startup, and `cleanup_on_exit`.
+   - Sysfs `status=off`/`detect` is strictly limited to `EXT` (`HDMI-A-1`) and NEVER `DSI-2`: `USM_HDMI_IDLE_MODE="sysfs-off"` and manual `screen-int` (tracked via `hdmi_sysfs_off.lock` when `card*-HDMI-A-1/status` is writable) may write `off` to `HDMI-A-1/status` ONLY while `HDMI-A-1` is `Enabled: yes` (bypassing `libliftoff0` `0x333c`), and MUST restore `detect` on `screen-ext`, `screen-dual`, `idle-on`, `screen-on`/`screen-off` (idle lock), `resume`, `cmd_monitor` startup, and `cleanup_on_exit`.
    - `cmd_monitor()` MUST synchronously stop the current user's `/usr/bin/kanshi` (polling up to 1s) after `wait_for_compositor` and before initial display reconciliation, without modifying `/etc/xdg/labwc/autostart` or `~/.config/kanshi/config`.
 4. **Anti-Blackout & `NOOP` Output Guards**:
    - `exec_wlr_randr()` MUST abort with exit code 1 before disabling any placeholder `NOOP` output if no target `--output` arguments were configured (`(( ${#full_cmd[@]} == 1 ))`) or if external screen was requested ON while missing.
@@ -125,7 +127,7 @@ Every AI agent writing or refactoring code for this project MUST strictly uphold
 3. **No Inline Script Injection**:
    - Avoid opaque inline eval/script injection commands; keep verification transparent and reproducible.
 4. **Repository Permission Invariants**:
-   - Maintain clean repository permissions; `install.sh` handles setting executable permissions (`chmod +x`) on deployed binaries (`~/.local/bin/usm-cli.sh`, `~/.local/bin/usm-uninstall`) and hooks.
+   - Maintain clean repository permissions (no `+x` under `ui/` or `tests/`); `install.sh` handles setting executable permissions (`chmod +x`) on deployed binaries (`~/.local/bin/usm-cli.sh`, `~/.local/bin/usm-tray`, `~/.local/bin/usm-uninstall`) and hooks.
 
 ### 5.3 Release Discipline & Documentation Sync
 1. **Root-Cause Fixes Only (Zero Bug Masking)**:

@@ -16,6 +16,7 @@ sandbox_init "hw_hp_e27u_g4.env"
 sandbox_set_mock_var "wlr.env" "WLR_HAS_NOOP" "true"
 sandbox_set_mock_var "wlr.env" "WLR_HDMI_ENABLED" "yes"
 sandbox_set_mock_var "wlr.env" "WLR_DSI_ENABLED" "no"
+chmod 0444 "$USM_SYSFS_ROOT/class/drm/card2-HDMI-A-1/status"
 
 bash "$USM_CLI" screen-int >/dev/null
 assert_file_contains "$USM_MOCK_LOG" "wlr-randr --output NOOP-1 --off" \
@@ -35,10 +36,16 @@ sandbox_init "hw_generic_1080p.env"
 sandbox_set_conf "USM_EXT_RES" ""
 bash "$USM_CLI" screen-ext >/dev/null
 assert_file_contains "$USM_MOCK_LOG" \
-  "--output DSI-2 --off --output HDMI-A-1 --on --preferred --transform normal" \
-  "DSI --off clean and HDMI --on uses --preferred when USM_EXT_RES empty"
+  "--output HDMI-A-1 --on --preferred --transform normal" \
+  "Make-Before-Break enables HDMI with --preferred when USM_EXT_RES empty"
+assert_order "$USM_MOCK_LOG" \
+  "--output HDMI-A-1 --on" \
+  "--output DSI-2 --off" \
+  "Make-Before-Break enables HDMI-A-1 before disabling DSI-2"
 assert_file_contains "$USM_MOCK_STATE_DIR/wlr.env" 'WLR_HDMI_ENABLED="yes"' \
   "1080p HDMI enabled without hardcoded 2560x1440"
+assert_file_contains "$USM_MOCK_STATE_DIR/wlr.env" 'WLR_DSI_ENABLED="no"' \
+  "DSI-2 disabled cleanly after HDMI-A-1 is ON"
 sandbox_cleanup
 
 # 3. Explicit USM_EXT_RES="1920x1080@60" is honored in ext and dual modes.

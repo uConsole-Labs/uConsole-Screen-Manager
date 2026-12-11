@@ -12,6 +12,8 @@ readonly FILE_CLI="usm-cli.sh"
 readonly FILE_CONF="usm.conf"
 readonly FILE_VER="VERSION"
 readonly FILE_SVC="usm.service"
+readonly FILE_TRAY_BIN="usm-tray"
+readonly FILE_TRAY_SVC="usm-tray.service"
 readonly FILE_UNINST="usm-uninstall"
 readonly LOG_PREFIX="[USM] Installer:"
 readonly ALIAS_CMD="alias usm='$BIN_DIR/$FILE_CLI'"
@@ -81,13 +83,13 @@ install_hdmi_sysfs_udev_rule() {
     log "HDMI sysfs udev rule already present at $HDMI_UDEV_RULE."
     return 0
   fi
-  printf "\nOptional: Enable udev rule for USM_HDMI_IDLE_MODE=\"sysfs-off\"\n"
+  printf "\nRecommended: Enable HDMI sysfs udev rule (card*-HDMI-A-1/status)\n"
   printf "  (Grants 'video' group write access to card*-HDMI-A-1/status\n"
-  printf "   only, bypassing RPi libliftoff0 HDMI sleep deadlock.)\n"
+  printf "   only, bypassing RPi libliftoff0 HDMI switch/sleep deadlock.)\n"
   local udev_resp=""
-  read -r -p "Install HDMI sysfs udev rule? (requires sudo) [y/N] " \
+  read -r -p "Install HDMI sysfs udev rule? (requires sudo) [Y/n] " \
     udev_resp || udev_resp=""
-  if [[ ! "$udev_resp" =~ ^[Yy]$ ]]; then
+  if [[ "$udev_resp" =~ ^[Nn]$ ]]; then
     log "Skipped HDMI sysfs udev rule installation."
     return 0
   fi
@@ -356,6 +358,9 @@ fi
 printf "%s Uninstalling USM...\n" "\$LOG_PREFIX"
 systemctl --user disable --now $FILE_SVC || true
 rm -f "\$HOME/.config/systemd/user/$FILE_SVC"
+systemctl --user disable --now $FILE_TRAY_SVC 2>/dev/null || true
+rm -f "\$HOME/.config/systemd/user/$FILE_TRAY_SVC"
+pkill -x usm-tray 2>/dev/null || true
 systemctl --user daemon-reload
 
 read -r -p "Remove config/hooks in \$HOME/.config/usm? [y/N] " rm_conf
@@ -409,6 +414,7 @@ if [[ -f "\$HOME/.config/labwc/autostart" ]]; then
   fi
 fi
 rm -f "\$HOME/.local/bin/$FILE_CLI"
+rm -f "\$HOME/.local/bin/$FILE_TRAY_BIN"
 rm -f "\$HOME/.local/bin/$FILE_UNINST"
 if [[ -f "$HDMI_UDEV_RULE" ]]; then
   printf "%s Removing HDMI sysfs udev rule ($HDMI_UDEV_RULE)...\n" \
@@ -421,6 +427,46 @@ printf "%s USM successfully removed.\n" "\$LOG_PREFIX"
 EOF
 
   chmod +x "$BIN_DIR/$FILE_UNINST"
+}
+
+install_tray_ui() {
+  local do_tray=""
+  read -r -p "Install system tray icon (USM Tray)? [Y/n] " \
+    do_tray || true
+  if [[ "$do_tray" =~ ^[Nn]$ ]]; then
+    log "Skipping USM Tray installation."
+    return 0
+  fi
+  local need_deps="false"
+  if ! command -v gcc >/dev/null 2>&1 \
+     || ! command -v make >/dev/null 2>&1 \
+     || ! command -v pkg-config >/dev/null 2>&1 \
+     || ! pkg-config --exists ayatana-appindicator3-0.1 gtk+-3.0; then
+    need_deps="true"
+  fi
+  if [[ "$need_deps" == "true" ]]; then
+    local do_apt=""
+    log "Missing USM Tray build dependencies."
+    read -r -p \
+      "Install gcc/make/pkg-config/GTK3/AppIndicator dev? [Y/n] " \
+      do_apt || true
+    if [[ "$do_apt" =~ ^[Nn]$ ]]; then
+      log "Skipping USM Tray build."
+      return 0
+    fi
+    sudo apt update
+    sudo apt install -y gcc make pkg-config \
+      libgtk-3-dev libayatana-appindicator3-dev
+  fi
+  local tmp_dir
+  tmp_dir=$(mktemp -d)
+  trap 'rm -rf "${tmp_dir:-}"' RETURN
+  make -C "ui/usm_tray" OUT="${tmp_dir}/usm-tray"
+  install -D -m 0755 "${tmp_dir}/usm-tray" "$BIN_DIR/$FILE_TRAY_BIN"
+  install -D -m 0644 "systemd/$FILE_TRAY_SVC" "$SYS_DIR/$FILE_TRAY_SVC"
+  systemctl --user daemon-reload || true
+  systemctl --user enable "$FILE_TRAY_SVC" || true
+  systemctl --user restart "$FILE_TRAY_SVC" || true
 }
 
 # ==============================================================================
@@ -480,13 +526,14 @@ main() {
   fi
 
   # Prompt to start the service immediately
-  read -r -p "Do you want to start the USM service now? [y/N] " start_resp
-  if [[ "$start_resp" =~ ^[Yy]$ ]]; then
+  read -r -p "Do you want to start the USM service now? [Y/n] " start_resp
+  if [[ ! "${start_resp:-}" =~ ^[Nn]$ ]]; then
     log "Starting USM service..."
     # Explicitly import environment for the current session
     systemctl --user import-environment WAYLAND_DISPLAY 2>/dev/null || true
     systemctl --user restart "$FILE_SVC"
   fi
+  install_tray_ui
 
   log "Installation complete! Please reload bashrc or restart terminal."
 }

@@ -166,12 +166,13 @@ preserving user brightness, keeping UPM battery powersave active.
 
 1. **Zero Out-of-Band DRM/fb0 Writes (Bounded HDMI `sysfs-off` Exception)**:
    USM controls displays solely via `wlr-randr` and targeted `wlopm` (external
-   only) and never writes `DSI-2/status` or `fb0/blank`. The only opt-in sysfs
-   exception is `USM_HDMI_IDLE_MODE="sysfs-off"`, which writes `off` to
-   `card*-HDMI-A-1/status` while `Enabled: yes` (letting `wlroots` cleanly
-   deallocate the CRTC and bypass RPi `libliftoff0` `0x333c`) and restores
-   `detect` on every wake/exit/resume path. Manual panel recovery remains
-   available via `usm screen-reset`.
+   only) and never writes `DSI-2/status` or `fb0/blank`. Bounded EXT-only sysfs
+   exceptions (`USM_HDMI_IDLE_MODE="sysfs-off"` and manual `screen-int` via
+   `hdmi_sysfs_off.lock` when `card*-HDMI-A-1/status` is writable) write `off`
+   to `card*-HDMI-A-1/status` while `Enabled: yes` (letting `wlroots` cleanly
+   deallocate the CRTC and bypass RPi `libliftoff0` `0x333c`) and restore
+   `detect` on every switchback/wake/startup/resume/exit path. Manual panel
+   recovery remains available via `usm screen-reset`.
 2. **Runtime `kanshi` Isolation**: Raspberry Pi OS Trixie starts
    `/usr/bin/kanshi` from `/etc/xdg/labwc/autostart`, which races with USM on
    hotplug and mode switches. `cmd_monitor()` synchronously stops the current
@@ -395,6 +396,24 @@ Two non-scriptable checks remain manual-only: **booting with HDMI plugged
 in** (verify silent boot with `DSI-2` dark) and **`usm-uninstall`
 regression** (verify `autostart` backup restore and `usm.service` removal).
 
+### System Tray (`ui/usm_tray/`) & Runtime State IPC
+
+`usm-tray` is an optional locally built GTK3 + `libayatana-appindicator3`
+user service (`usm-tray.service`) requiring zero root/Polkit privileges:
+
+- **Zero-Polling IPC**: `usm-cli.sh` atomically writes `DISPLAY_STATE` and
+  `HDMI_CONNECTED` to `$XDG_RUNTIME_DIR/usm/runtime_state` (plus
+  `usm_monitor.pid`), watched by `usm-tray` via `GFileMonitor` with parent-dir
+  fallback and 100ms debounce.
+- **Single-Level Menu**: Read-only output/HDMI status plus 3 direct switch
+  items invoking `~/.local/bin/usm-cli.sh` via `g_spawn_async()` (`argv[]`).
+
+| Display State | Tray Icon (`Adwaita`) | Action / Meaning |
+| :--- | :--- | :--- |
+| `int` / `ext` | `video-single-display-symbolic` | Single display active |
+| `dual` | `video-joined-displays-symbolic` | Dual display active |
+| `off` / stopped | `computer-fail-symbolic` | Off or USM stopped |
+
 ### Upstream Source References
 
 For verifying Wayland protocol, output power, and compositor behavior:
@@ -559,11 +578,13 @@ Raspberry Pi OS 的 `vc4-hdmi` 驅動存在一個已知的硬體缺陷：當 Pip
 
 1. **零帶外 DRM/fb0 寫入（具邊界的 HDMI `sysfs-off` 例外）**：USM 預設僅
    透過 `wlr-randr` 與具名 `wlopm`（限外接）控制輸出，絕不寫入
-   `DSI-2/status` 或 `fb0/blank`。唯一選用例外為
-   `USM_HDMI_IDLE_MODE="sysfs-off"`，於 `HDMI-A-1` 為 `Enabled: yes` 時寫入
-   `card*-HDMI-A-1/status=off`（讓 `wlroots` 正常釋放 CRTC 並繞過 RPi
-   `libliftoff0` `0x333c`），並於所有喚醒/退出/恢復路徑強制還原 `detect`；
-   手動救援仍由 `usm screen-reset` 提供。
+   `DSI-2/status` 或 `fb0/blank`。具邊界的 EXT 專屬 sysfs 例外（
+   `USM_HDMI_IDLE_MODE="sysfs-off"` 與 `card*-HDMI-A-1/status` 可寫時以
+   `hdmi_sysfs_off.lock` 追蹤之手動 `screen-int`）於 `HDMI-A-1` 為
+   `Enabled: yes` 時寫入 `card*-HDMI-A-1/status=off`（讓 `wlroots` 正常釋放
+   CRTC 並繞過 RPi `libliftoff0` `0x333c`），並於切回外接/雙螢幕、喚醒、
+   啟動、休眠恢復與退出路徑強制還原 `detect`；手動救援仍由 `usm screen-reset`
+   提供。
 2. **執行期自動停用 `kanshi`**：Raspberry Pi OS Trixie 會透過
    `/etc/xdg/labwc/autostart` 預設啟動 `/usr/bin/kanshi` 與 USM 搶奪設定。
    `cmd_monitor()` 於 `wait_for_compositor` 後、首次套用顯示設定前同步停用
@@ -758,6 +779,23 @@ USM 於 `tests/` 提供零外部相依的純 Bash 沙盒測試套件（所有檔
 另有 2 項不適合做成日常腳本的項目維持手動檢查：**插著 HDMI 開機**（確認
 靜默啟動且 `DSI-2` 保持關閉）與 **`usm-uninstall` 反安裝回歸**（確認還原
 `autostart` 備份並移除 `usm.service`）。
+
+### 右側系統匣（`ui/usm_tray/`）與執行期狀態 IPC
+
+`usm-tray` 為選配本機編譯之 GTK3 + `libayatana-appindicator3` 使用者層級
+服務（`usm-tray.service`），全程非 root、零 Polkit 依賴：
+
+- **零輪詢 IPC**：`usm-cli.sh` 原子寫入 `DISPLAY_STATE` 與 `HDMI_CONNECTED`
+  至 `$XDG_RUNTIME_DIR/usm/runtime_state`（含 `usm_monitor.pid`），`usm-tray`
+  以 `GFileMonitor`（含父目錄備援與 100ms 防抖）即時刷新。
+- **純 1 層選單**：唯讀顯示目前輸出與 HDMI 狀態，搭配 3 個直接透過
+  `g_spawn_async()`（`argv[]`）呼叫 `~/.local/bin/usm-cli.sh` 的切換項。
+
+| 顯示狀態 | 系統匣圖示（`Adwaita`） | 意義 |
+| :--- | :--- | :--- |
+| `int` / `ext` | `video-single-display-symbolic` | 單螢幕輸出（內建或外接） |
+| `dual` | `video-joined-displays-symbolic` | 雙螢幕同時輸出 |
+| `off` / 已停止 | `computer-fail-symbolic` | 螢幕關閉或 USM 已停止 |
 
 ### 上游開源程式碼參考
 

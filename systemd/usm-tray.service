@@ -1,0 +1,15 @@
+[Unit]
+Description=uConsole Screen Manager System Tray
+After=graphical-session.target usm.service
+ConditionEnvironment=WAYLAND_DISPLAY
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/usm-tray
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -26,9 +26,9 @@ assert_eq "0" "$(cat "$USM_SYSFS_ROOT/class/backlight/backlight@0/bl_power")" \
 bl_bright="$USM_SYSFS_ROOT/class/backlight/backlight@0/brightness"
 assert_eq "5" "$(cat "$bl_bright")" \
   "User brightness preserved across DSI wake"
-assert_eq "connected" \
+assert_eq "off" \
   "$(cat "$USM_SYSFS_ROOT/class/drm/card2-HDMI-A-1/status")" \
-  "HDMI DRM status not forced off (HPD preserved)"
+  "EXT HDMI DRM status set to off (bypasses libliftoff0 deadlock)"
 sandbox_cleanup
 
 # 2. Switching int -> ext: zero out-of-band sysfs writes; driver sets
