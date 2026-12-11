@@ -44,7 +44,7 @@ Every AI Agent contributing to this repository MUST uphold these naming discipli
    - `src/usm-cli.sh`: Main CLI tool, display/hardware/audio/swayidle controller, and event monitor daemon installed to `~/.local/bin/usm-cli.sh`.
    - `src/hooks/usm_hook_*.sh`: Lifecycle hook templates (`hdmi_plug`, `hdmi_unplug`, `usm_start`, `usm_stop`) installed to `~/.config/usm/hooks/`.
    - `systemd/usm.service`: User systemd unit installed to `~/.config/systemd/user/usm.service`.
-   - `systemd/usm-tray.service` & `ui/usm_tray/` (stored `0644`): Optional right-side SNI system tray C module (`usm_tray_core.{h,c}`, `usm_tray.c`, `test_usm_tray.c`, `Makefile`) run via `systemd --user`.
+   - `systemd/usm-tray.{service,desktop}` & `ui/usm_tray/` (stored `0644`): Optional right-side SNI system tray C module (`usm_tray_core.{h,c}`, `usm_tray.c`, `test_usm_tray.c`, `Makefile`) run via `systemd --user` and triggered on desktop login by `~/.config/autostart/usm-tray.desktop`.
    - `tests/`: Pure-Bash test suite (`run_tests.sh`, `lib/`, `mocks/`, `fixtures/`, `cases/`, `manual/`; all `0644`).
 2. **Function Naming**:
    - `cmd_*`: CLI command entrypoints dispatched by `main()` (e.g., `cmd_monitor`, `cmd_screen_int`, `cmd_screen_ext`, `cmd_screen_dual`, `cmd_screen_on`, `cmd_screen_off`, `cmd_screen_switch`, `cmd_idle_off`, `cmd_idle_on`, `cmd_start_swayidle`, `cmd_stop_swayidle`, `cmd_hdmi_audio_off`, `cmd_status`, `cmd_hw_status`).

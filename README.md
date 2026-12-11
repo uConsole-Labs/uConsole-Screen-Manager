@@ -48,7 +48,7 @@ Type `usm` in your terminal to see all available commands:
 * `usm idle-off`    : Silently sleep active screen(s) on idle (for swayidle).
 * `usm idle-on`     : Silently wake screen(s) if slept by `idle-off`.
 * `usm start/stop`  : Control the USM background service.
-* `usm restart`     : Restart the USM background service.
+* `usm restart`     : Restart USM service (and `usm-tray.service` if installed).
 * `usm notify-test` : Test desktop notifications (requires mako).
 * `usm hdmi-audio-on` : Enable HDMI audio devices.
 * `usm hdmi-audio-off`: Disable HDMI audio devices (prevents kernel crash).
@@ -233,7 +233,7 @@ USM 提供完整的手動控制與測試指令。在終端機輸入 `usm` 即可
 * `usm idle-off`    : 閒置時靜默休眠作用中螢幕（供 swayidle 使用）。
 * `usm idle-on`     : 僅在由 `idle-off` 休眠時靜默喚醒螢幕。
 * `usm start/stop`  : 啟動或停止 USM 背景服務。
-* `usm restart`     : 重新啟動 USM 背景服務。
+* `usm restart`     : 重新啟動 USM 服務（若已安裝則同步重啟 `usm-tray.service`）。
 * `usm notify-test` : 測試桌面通知功能 (需安裝 mako)。
 * `usm hdmi-audio-on` : 開啟 HDMI 音效輸出。
 * `usm hdmi-audio-off`: 關閉 HDMI 音效輸出 (能預防拔插當機 Bug)。

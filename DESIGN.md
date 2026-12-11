@@ -399,7 +399,8 @@ regression** (verify `autostart` backup restore and `usm.service` removal).
 ### System Tray (`ui/usm_tray/`) & Runtime State IPC
 
 `usm-tray` is an optional locally built GTK3 + `libayatana-appindicator3`
-user service (`usm-tray.service`) requiring zero root/Polkit privileges:
+user service (`usm-tray.service`, triggered on desktop login via
+`~/.config/autostart/usm-tray.desktop`) requiring zero root/Polkit privileges:
 
 - **Zero-Polling IPC**: `usm-cli.sh` atomically writes `DISPLAY_STATE` and
   `HDMI_CONNECTED` to `$XDG_RUNTIME_DIR/usm/runtime_state` (plus
@@ -783,7 +784,8 @@ USM 於 `tests/` 提供零外部相依的純 Bash 沙盒測試套件（所有檔
 ### 右側系統匣（`ui/usm_tray/`）與執行期狀態 IPC
 
 `usm-tray` 為選配本機編譯之 GTK3 + `libayatana-appindicator3` 使用者層級
-服務（`usm-tray.service`），全程非 root、零 Polkit 依賴：
+服務（`usm-tray.service`，由 `~/.config/autostart/usm-tray.desktop` 於桌面
+登入後啟動），全程非 root、零 Polkit 依賴：
 
 - **零輪詢 IPC**：`usm-cli.sh` 原子寫入 `DISPLAY_STATE` 與 `HDMI_CONNECTED`
   至 `$XDG_RUNTIME_DIR/usm/runtime_state`（含 `usm_monitor.pid`），`usm-tray`

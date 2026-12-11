@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=uConsole Screen Manager Tray
+Exec=sh -c 'systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP && systemctl --user start --no-block usm-tray.service'
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

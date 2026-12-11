@@ -9,6 +9,7 @@ readonly SYSFS_ROOT="${USM_SYSFS_ROOT:-/sys}"
 readonly DRM_PATH="$SYSFS_ROOT/class/drm"
 readonly LOG_PREFIX="[USM] CLI:"
 readonly SVC_NAME="usm.service"
+readonly TRAY_SVC_NAME="usm-tray.service"
 readonly VALID_SYSTEM_STATES=("running" "degraded")
 readonly VER_FILE="$HOME/.config/usm/VERSION"
 
@@ -3576,6 +3577,14 @@ cmd_service() {
   local action="$1"
   systemctl --user "$action" "$SVC_NAME"
   log "Service $action completed."
+  if [[ "$action" == "restart" ]] \
+     && [[ -f "$HOME/.config/systemd/user/$TRAY_SVC_NAME" ]]; then
+    if systemctl --user restart "$TRAY_SVC_NAME" 2>/dev/null; then
+      log "Tray service restart completed."
+    else
+      log "Warning: Failed to restart $TRAY_SVC_NAME."
+    fi
+  fi
 }
 
 # ==============================================================================

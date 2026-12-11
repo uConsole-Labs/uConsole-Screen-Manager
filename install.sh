@@ -6,6 +6,7 @@ set -euo pipefail
 # --- Constants ---
 readonly USM_DIR="$HOME/.config/usm"
 readonly SYS_DIR="$HOME/.config/systemd/user"
+readonly AUTOSTART_DIR="$HOME/.config/autostart"
 readonly BIN_DIR="$HOME/.local/bin"
 readonly BASHRC="$HOME/.bashrc"
 readonly FILE_CLI="usm-cli.sh"
@@ -14,6 +15,7 @@ readonly FILE_VER="VERSION"
 readonly FILE_SVC="usm.service"
 readonly FILE_TRAY_BIN="usm-tray"
 readonly FILE_TRAY_SVC="usm-tray.service"
+readonly FILE_TRAY_DESKTOP="usm-tray.desktop"
 readonly FILE_UNINST="usm-uninstall"
 readonly LOG_PREFIX="[USM] Installer:"
 readonly ALIAS_CMD="alias usm='$BIN_DIR/$FILE_CLI'"
@@ -360,6 +362,7 @@ systemctl --user disable --now $FILE_SVC || true
 rm -f "\$HOME/.config/systemd/user/$FILE_SVC"
 systemctl --user disable --now $FILE_TRAY_SVC 2>/dev/null || true
 rm -f "\$HOME/.config/systemd/user/$FILE_TRAY_SVC"
+rm -f "\$HOME/.config/autostart/$FILE_TRAY_DESKTOP"
 pkill -x usm-tray 2>/dev/null || true
 systemctl --user daemon-reload
 
@@ -464,8 +467,11 @@ install_tray_ui() {
   make -C "ui/usm_tray" OUT="${tmp_dir}/usm-tray"
   install -D -m 0755 "${tmp_dir}/usm-tray" "$BIN_DIR/$FILE_TRAY_BIN"
   install -D -m 0644 "systemd/$FILE_TRAY_SVC" "$SYS_DIR/$FILE_TRAY_SVC"
+  install -D -m 0644 "systemd/$FILE_TRAY_DESKTOP" \
+    "$AUTOSTART_DIR/$FILE_TRAY_DESKTOP"
+  log "Installed tray autostart at $AUTOSTART_DIR/$FILE_TRAY_DESKTOP."
   systemctl --user daemon-reload || true
-  systemctl --user enable "$FILE_TRAY_SVC" || true
+  systemctl --user reenable "$FILE_TRAY_SVC" || true
   systemctl --user restart "$FILE_TRAY_SVC" || true
 }
 
